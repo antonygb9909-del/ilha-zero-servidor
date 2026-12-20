@@ -19,38 +19,103 @@ const rooms = {};
 /* ============================================================
    CONTAS (cadastro, login, ID e nick)
    Tudo que guarda/le contas fica aqui em cima.
+   As contas ficam salvas no Supabase (tabela contas_db),
+   usando as variaveis SUPABASE_URL e SUPABASE_KEY do Render.
    ============================================================ */
 const DIAS_LOGIN = 30;
 const DATA_DIR = process.env.DATA_DIR || __dirname;
 const DB_FILE = path.join(DATA_DIR, 'contas.json');
 const scrypt = util.promisify(crypto.scrypt);
 
-let db = { secret: '', nextId: 1001, users: {} };
-try { db = JSON.parse(fs.readFileSync(DB_FILE, 'utf8')); } catch (_) {}
-if (!db.users) db.users = {};
-if (!db.secret) db.secret = crypto.randomBytes(32).toString('hex');
-// contas antigas (sem ID e sem nick) tambem ganham ID
-let maxId = 1000;
-for (const k in db.users) if (db.users[k].id > maxId) maxId = db.users[k].id;
-if (!db.nextId || db.nextId <= maxId) db.nextId = maxId + 1;
-for (const k in db.users) {
-  const u = db.users[k];
-  if (!u.id) u.id = db.nextId++;
-  if (u.nick === undefined) u.nick = null;
+const SB_URL = String(process.env.SUPABASE_URL || '').trim().replace(/\/+$/, '');
+const SB_KEY = String(process.env.SUPABASE_KEY || '').trim();
+const USA_SUPABASE = !!(SB_URL && SB_KEY);
+const SB_TABELA = SB_URL + '/rest/v1/contas_db';
+const SB_HEAD = { apikey: SB_KEY, 'Content-Type': 'application/json' };
+if (SB_KEY.startsWith('eyJ')) SB_HEAD.Authorization = 'Bearer ' + SB_KEY;
+if (USA_SUPABASE && !/^https?:\/\//.test(SB_URL)) {
+  console.log('ATENCAO: SUPABASE_URL deveria comecar com https:// (confira se nao trocou URL e KEY)');
 }
 
-let saveTimer = null;
+let db = { secret: '', nextId: 1001, users: {} };
+try { db = JSON.parse(fs.readFileSync(DB_FILE, 'utf8')); } catch (_) {}
+
+function normalizarDb() {
+  if (!db.users) db.users = {};
+  if (!db.secret) db.secret = crypto.randomBytes(32).toString('hex');
+  // contas antigas (sem ID e sem nick) tambem ganham ID
+  let maxId = 1000;
+  for (const k in db.users) if (db.users[k].id > maxId) maxId = db.users[k].id;
+  if (!db.nextId || db.nextId <= maxId) db.nextId = maxId + 1;
+  for (const k in db.users) {
+    const u = db.users[k];
+    if (!u.id) u.id = db.nextId++;
+    if (u.nick === undefined) u.nick = null;
+  }
+}
+normalizarDb();
+
+async function sbCarregar() {
+  const r = await fetch(SB_TABELA + '?id=eq.main&select=dados', { headers: SB_HEAD });
+  if (!r.ok) throw new Error('Supabase respondeu ' + r.status + ' ' + (await r.text()).slice(0, 200));
+  const rows = await r.json();
+  return rows.length ? rows[0].dados : null;
+}
+async function sbSalvar() {
+  const r = await fetch(SB_TABELA + '?on_conflict=id', {
+    method: 'POST',
+    headers: Object.assign({}, SB_HEAD, { Prefer: 'resolution=merge-duplicates,return=minimal' }),
+    body: JSON.stringify({ id: 'main', dados: db })
+  });
+  if (!r.ok) throw new Error('Supabase respondeu ' + r.status + ' ' + (await r.text()).slice(0, 200));
+}
+
+// carrega as contas do Supabase ao ligar o servidor
+async function iniciarContas() {
+  if (!USA_SUPABASE) {
+    console.log('Supabase NAO configurado: contas ficam so no arquivo (somem a cada deploy)');
+    return;
+  }
+  for (let t = 1; t <= 5; t++) {
+    try {
+      const remoto = await sbCarregar();
+      if (remoto && remoto.users) {
+        db = remoto;
+        normalizarDb();
+        console.log('Contas carregadas do Supabase:', Object.keys(db.users).length);
+      } else {
+        await sbSalvar();
+        console.log('Supabase vazio: contas atuais enviadas para ele');
+      }
+      return;
+    } catch (e) {
+      console.log('Falha ao falar com o Supabase (tentativa ' + t + '):', e.message);
+      await new Promise(res => setTimeout(res, 2000));
+    }
+  }
+  console.log('Nao consegui falar com o Supabase. Encerrando para nao perder contas.');
+  process.exit(1);
+}
+
+let saveTimer = null, salvando = false, salvarDeNovo = false;
 function salvarContas() {
   if (saveTimer) return;
-  saveTimer = setTimeout(() => {
-    saveTimer = null;
-    try {
-      fs.writeFileSync(DB_FILE + '.tmp', JSON.stringify(db));
-      fs.renameSync(DB_FILE + '.tmp', DB_FILE);
-    } catch (e) { console.log('Erro ao salvar contas:', e.message); }
-  }, 200);
+  saveTimer = setTimeout(() => { saveTimer = null; gravar(); }, 200);
 }
-salvarContas();
+async function gravar() {
+  if (salvando) { salvarDeNovo = true; return; }
+  salvando = true;
+  try {
+    fs.writeFileSync(DB_FILE + '.tmp', JSON.stringify(db));
+    fs.renameSync(DB_FILE + '.tmp', DB_FILE);
+  } catch (e) { console.log('Erro ao salvar contas:', e.message); }
+  if (USA_SUPABASE) {
+    try { await sbSalvar(); }
+    catch (e) { console.log('Erro ao salvar no Supabase:', e.message); salvarDeNovo = true; }
+  }
+  salvando = false;
+  if (salvarDeNovo) { salvarDeNovo = false; setTimeout(salvarContas, 3000); }
+}
 
 const segredo = () => process.env.SEGREDO || db.secret;
 async function hashSenha(senha, salt) {
@@ -499,4 +564,5 @@ wss.on('connection', ws => {
   ws.on('close', () => { if (me && me.ws === ws) { me.bot = true; me.ws = null; me.acc = null; } });
 });
 
-srv.listen(process.env.PORT || 3000);
+// liga o servidor so depois de carregar as contas do Supabase
+iniciarContas().then(() => srv.listen(process.env.PORT || 3000));
