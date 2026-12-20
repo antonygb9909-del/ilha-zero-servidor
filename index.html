@@ -221,7 +221,7 @@ function build3d(){
  for(let i=0;i<160;i++){const b=new TH.Mesh(gSph,i%3?mBush:mBush2),s=rnd(6,13);b.scale.set(s*1.4,s*.8,s*1.4);let bxp,bzp;do{bxp=rnd(40,M-40);bzp=rnd(40,M-40)}while(SD.some(q=>Math.hypot(q.x-bxp,q.y-bzp)<q.r));b.position.set(bxp,s*.3,bzp);b.castShadow=true;world.add(b)}
  for(const e of es){const pl=e===P,man=mkMan(mat(pl?PCOL:`hsl(${e.h},40%,40%)`),mat(`hsl(${e.h},20%,20%)`),pl,HAIR[Math.floor(e.h)%HAIR.length]),gp=man.gp,gn=man.gn,lg=man.lg;
   gp.userData.gn=gn;gp.userData.lg=lg;gp.traverse(m=>{if(m.isMesh)m.castShadow=true});
-  const fl=bx(mBul,9,9,9,40,26,4);fl.visible=false;gp.add(fl);gp.userData.fl=fl;
+  const fl=bx(mBul,9,9,9,40,24,0);fl.visible=false;gp.add(fl);gp.userData.fl=fl;
   const hb=new TH.Mesh(gBox,mHB);gp.userData.hb=hb;dyn.add(gp,hb);EM.set(e,gp)}
 }
 const WHT=84,mHW=mat('#d9c9a6'),mFloor=mat('#8c6d47'),mRoof=mat('#9a3d2b'),mRoofD=mat('#6f2a1e'),mBrick=mat('#7a4a3a'),mWin=mat('#2b3d52'),mTow=mat('#74828c'),mGab=new TH.MeshLambertMaterial({color:'#d9c9a6',side:TH.DoubleSide});
@@ -264,7 +264,7 @@ function render3d(){
  const tm2=performance.now()/1000;
  for(const e of es){const gp=EM.get(e);if(!gp)continue;gp.visible=!e.dead;gp.position.set(e.x,0,e.y);gp.rotation.y=-e.ang;
   const u=gp.userData,mvd=u.px===undefined?0:Math.hypot(e.x-u.px,e.y-u.py);u.px=e.x;u.py=e.y;const sw=mvd>.3?Math.sin(tm2*12)*.7:0;u.lg[0].rotation.z=sw;u.lg[1].rotation.z=-sw;
-  u.fl.visible=!e.dead&&e.cd>WP[e.w].r*(e.bot?1.8:1)-.05;u.fl.position.x=20+u.gn.scale.x/2+4;gp.userData.gn.scale.x=22+(e.w==3?16:e.w==1?8:0);
+  u.fl.visible=!e.dead&&e.cd>WP[e.w].r*(e.bot?1.8:1)-.05;u.fl.position.x=24;gp.userData.gn.scale.x=22+(e.w==3?16:e.w==1?8:0);
   const hb=gp.userData.hb;hb.visible=e.bot&&!e.dead&&e.hp<100;hb.position.set(e.x,64,e.y);hb.scale.set(Math.max(.5,32*e.hp/100),4,1);hb.rotation.y=-CYW-1.5708}
  const ci=new Set(it);
  for(const o of it){let m=IM.get(o);if(!m){m=mkItem(o);dyn.add(m);IM.set(o,m)}m.position.set(o.x,14+Math.sin(tm2*3+o.x)*3,o.y);m.rotation.y=tm2*1.6}
@@ -447,7 +447,387 @@ function onl(dt){if(tt>0)tt-=dt;if(!netOk){tm='Conectando ao servidor (pode leva
  P.ang=CYW;const k=Math.min(1,dt*18);
  for(const e of es){if(e.sx===undefined)continue;e.x+=(e.sx-e.x)*k;e.y+=(e.sy-e.y)*k;if(e!==P)e.ang=e.sa}}
 init();requestAnimationFrame(loop);
-</script></body></html>
+</script>
+<script>
+/* ===== BONECO NOVO ILHA ZERO =====
+   Troca o boneco do jogo e do lobby. Se algo der errado, o jogo usa o boneco antigo. */
+(function () {
+  var TH = THREE;
+  var ESC = 26;                 // tamanho do boneco (aumente para ficar maior)
+  var SEG = [28, 20];
+  var mkVelho = window.mkMan;
+  var semente = 1;
+
+  function rngB(seed) {
+    var s = seed;
+    return function () { s = (s * 16807) % 2147483647; return (s - 1) / 2147483646; };
+  }
+
+  // ---------- desenho da camisa ----------
+  function coroa(ctx, x, y, w, cor, esp) {
+    var h = w * 0.7;
+    ctx.save();
+    ctx.strokeStyle = cor; ctx.lineWidth = esp; ctx.lineJoin = 'round';
+    ctx.beginPath();
+    ctx.moveTo(x, y + h);
+    ctx.lineTo(x, y + h * 0.25);
+    ctx.lineTo(x + w * 0.25, y + h * 0.6);
+    ctx.lineTo(x + w * 0.5, y);
+    ctx.lineTo(x + w * 0.75, y + h * 0.6);
+    ctx.lineTo(x + w, y + h * 0.25);
+    ctx.lineTo(x + w, y + h);
+    ctx.closePath();
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  function fundoRiscado(ctx, w, h, seed) {
+    var r = rngB(seed);
+    var g = ctx.createLinearGradient(0, 0, w, h);
+    g.addColorStop(0, '#05060c');
+    g.addColorStop(1, '#0a0d1a');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, w, h);
+    ctx.fillStyle = 'rgba(40,45,70,0.35)';
+    var i, x, y;
+    for (i = 0; i < 10; i++) {
+      x = r() * w; y = r() * h;
+      ctx.beginPath();
+      ctx.moveTo(x, y);
+      ctx.lineTo(x + 60 + r() * 120, y + 20 + r() * 40);
+      ctx.lineTo(x + 20 + r() * 60, y + 120 + r() * 120);
+      ctx.closePath();
+      ctx.fill();
+    }
+    function lamina(px, py, comp, larg, ang, cor) {
+      ctx.save();
+      ctx.translate(px, py);
+      ctx.rotate(ang);
+      ctx.fillStyle = cor;
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.lineTo(comp, -larg * 0.5);
+      ctx.lineTo(comp * 1.05, 0);
+      ctx.lineTo(comp, larg * 0.5);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    }
+    for (i = 0; i < 14; i++) {
+      lamina(r() * w * 0.35, h - r() * h * 0.45, 140 + r() * 220, 18 + r() * 34, -1.2 + r() * 0.5, '#1f5bff');
+      lamina(w - r() * w * 0.35, h - r() * h * 0.45, 140 + r() * 220, 18 + r() * 34, -1.9 + r() * 0.5, '#1f5bff');
+    }
+    for (i = 0; i < 6; i++) {
+      lamina(r() * w * 0.3, r() * h * 0.2, 100 + r() * 140, 14 + r() * 24, 0.5 + r() * 0.4, '#2a6bff');
+    }
+    for (i = 0; i < 90; i++) {
+      ctx.fillStyle = r() > 0.25 ? '#2a6bff' : '#0b2a8a';
+      ctx.beginPath();
+      ctx.arc(r() * w, r() * h, 1 + r() * 4, 0, 6.283);
+      ctx.fill();
+    }
+  }
+
+  function logoTexto(ctx, cx, cy, tam) {
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.transform(1, 0, -0.18, 1, 0, 0);
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.lineJoin = 'round';
+    ctx.font = '900 italic ' + tam + 'px Impact, "Arial Black", sans-serif';
+    ctx.lineWidth = tam * 0.06;
+    ctx.strokeStyle = '#05060c';
+    ctx.strokeText('ILHA', 0, -tam * 0.45);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillText('ILHA', 0, -tam * 0.45);
+    ctx.font = '900 italic ' + (tam * 1.25) + 'px Impact, "Arial Black", sans-serif';
+    ctx.strokeText('ZERO', 0, tam * 0.55);
+    ctx.fillStyle = '#2a6bff';
+    ctx.fillText('ZERO', 0, tam * 0.55);
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.moveTo(-tam * 1.3, tam * 1.3);
+    ctx.lineTo(tam * 1.3, tam * 1.15);
+    ctx.lineTo(tam * 1.2, tam * 1.25);
+    ctx.lineTo(-tam * 1.1, tam * 1.38);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  }
+
+  function texCamisa() {
+    var W = 1024, H = 512;
+    var c = document.createElement('canvas');
+    c.width = W; c.height = H;
+    var ctx = c.getContext('2d');
+    fundoRiscado(ctx, W, H, 11);
+    coroa(ctx, 304, 145, 36, '#2a6bff', 3);   // peito (frente)
+    logoTexto(ctx, 322, 205, 30);
+    coroa(ctx, 723, 70, 90, '#ffffff', 6);    // costas
+    logoTexto(ctx, 768, 200, 64);
+    var t = new TH.CanvasTexture(c);
+    t.anisotropy = 4;
+    return t;
+  }
+
+  function texManga(off) {
+    var W = 256, H = 256;
+    var c = document.createElement('canvas');
+    c.width = W; c.height = H;
+    var ctx = c.getContext('2d');
+    fundoRiscado(ctx, W, H, 33);
+    coroa(ctx, W * 0.3, H * 0.25, 90, '#ffffff', 6);
+    ctx.fillStyle = '#1f5bff';
+    ctx.fillRect(0, H * 0.86, W, H * 0.14);
+    var t = new TH.CanvasTexture(c);
+    t.wrapS = TH.RepeatWrapping;
+    t.offset.x = off;
+    return t;
+  }
+
+  function texRosto() {
+    var c = document.createElement('canvas');
+    c.width = 256; c.height = 200;
+    var x = c.getContext('2d');
+    x.fillStyle = '#0a0a0a';
+    [[78, 100], [178, 100]].forEach(function (p) {
+      x.beginPath(); x.ellipse(p[0], p[1], 15, 21, 0, 0, 6.283); x.fill();
+    });
+    x.fillStyle = '#ffffff';
+    [[84, 92], [184, 92]].forEach(function (p) {
+      x.beginPath(); x.arc(p[0], p[1], 4, 0, 6.283); x.fill();
+    });
+    x.strokeStyle = '#0a0a0a';
+    x.lineCap = 'round';
+    x.lineWidth = 8;
+    x.beginPath(); x.moveTo(50, 70); x.lineTo(106, 80); x.stroke();
+    x.beginPath(); x.moveTo(150, 80); x.lineTo(206, 66); x.stroke();
+    x.lineWidth = 5;
+    x.beginPath(); x.moveTo(90, 154); x.quadraticCurveTo(140, 178, 188, 140); x.stroke();
+    return new TH.CanvasTexture(c);
+  }
+
+  // ---------- materiais (criados uma vez só) ----------
+  var CM = null;
+  function mats() {
+    if (CM) return CM;
+    function L(o) { return new TH.MeshLambertMaterial(o); }
+    CM = {
+      pele: L({ color: 0xefb68f }),
+      preto: L({ color: 0x08080b }),
+      calcaLado: L({ color: 0x08080b, side: TH.DoubleSide }),
+      cabelo: L({ color: 0x050507 }),
+      cordao: L({ color: 0x2a2a30 }),
+      gola: L({ color: 0x1f5bff }),
+      camisa: L({ map: texCamisa() }),
+      mangaE: L({ map: texManga(-0.28), side: TH.DoubleSide }),
+      mangaD: L({ map: texManga(0.22), side: TH.DoubleSide }),
+      rosto: new TH.MeshBasicMaterial({ map: texRosto(), transparent: true })
+    };
+    return CM;
+  }
+
+  // ---------- formas ----------
+  function sup(a, b, c, k, mat, tBase, tTop) {
+    var g = new TH.SphereGeometry(1, SEG[0], SEG[1]);
+    var p = g.attributes.position;
+    if (tBase === undefined) tBase = 1;
+    if (tTop === undefined) tTop = 1;
+    for (var i = 0; i < p.count; i++) {
+      var x = p.getX(i), y = p.getY(i), z = p.getZ(i);
+      var l = Math.sqrt(x * x + y * y + z * z) || 1;
+      x /= l; y /= l; z /= l;
+      x = Math.sign(x) * Math.pow(Math.abs(x), k);
+      y = Math.sign(y) * Math.pow(Math.abs(y), k);
+      z = Math.sign(z) * Math.pow(Math.abs(z), k);
+      var f = tBase + (tTop - tBase) * ((y + 1) / 2);
+      p.setXYZ(i, x * a * f, y * b, z * c * (0.9 + 0.1 * f));
+    }
+    g.computeVertexNormals();
+    return new TH.Mesh(g, mat);
+  }
+
+  function cap(r, len, mat, baixo) {
+    var m = new TH.Mesh(new TH.SphereGeometry(1, baixo ? 12 : 18, baixo ? 9 : 14), mat);
+    m.scale.set(r, r + len / 2, r);
+    return m;
+  }
+
+  function pos(m, x, y, z) { m.position.set(x, y, z); return m; }
+
+  // ---------- o boneco ----------
+  function criarBoneco(o) {
+    o = o || {};
+    var baixo = !!o.baixo;
+    SEG = baixo ? [14, 10] : [28, 20];
+    var m = mats();
+    var pele = m.pele, preto = m.preto;
+    var cabeloMat = o.cabelo || m.cabelo;
+    var cil = baixo ? 12 : 24;
+    var grupo = new TH.Group();
+
+    // pernas
+    function criarPerna(lado) {
+      var quadril = new TH.Group();
+      quadril.position.set(0.15 * lado, 0.88, 0);
+      quadril.add(pos(cap(0.14, 0.18, pele, baixo), 0, -0.2, 0));
+      var calca = new TH.Mesh(new TH.CylinderGeometry(0.17, 0.162, 0.42, cil, 1, true), m.calcaLado);
+      calca.position.set(0, -0.21, 0);
+      quadril.add(calca);
+      var joelho = new TH.Group();
+      joelho.position.set(0, -0.4, 0);
+      joelho.add(pos(cap(0.105, 0.23, pele, baixo), 0, -0.2, 0));
+      joelho.add(pos(sup(0.1, 0.055, 0.17, 0.7, pele), 0, -0.43, 0.05));
+      if (!baixo) {
+        [-0.05, -0.017, 0.017, 0.05].forEach(function (dx) {
+          joelho.add(pos(sup(0.02, 0.02, 0.025, 0.8, pele), dx, -0.455, 0.2));
+        });
+      }
+      quadril.add(joelho);
+      return { quadril: quadril, joelho: joelho };
+    }
+    var pernaEsq = criarPerna(-1);
+    var pernaDir = criarPerna(1);
+    grupo.add(pernaEsq.quadril, pernaDir.quadril);
+
+    // bermuda (cintura)
+    grupo.add(pos(sup(0.31, 0.13, 0.185, 0.7, preto), 0, 0.9, 0));
+    grupo.add(pos(sup(0.31, 0.07, 0.19, 0.65, preto), 0, 0.95, 0));
+    if (!baixo) {
+      [-0.035, 0.035].forEach(function (x) {
+        grupo.add(pos(new TH.Mesh(new TH.CylinderGeometry(0.008, 0.008, 0.11, 8), m.cordao), x, 0.9, 0.2));
+      });
+    }
+
+    // tronco
+    var torso = pos(sup(0.28, 0.34, 0.17, 0.6, pele, 0.8, 1.0), 0, 1.2, 0);
+    grupo.add(torso);
+
+    // braços
+    function criarBraco(lado) {
+      var ombro = new TH.Group();
+      ombro.position.set(0.36 * lado, 1.44, 0);
+      ombro.add(new TH.Mesh(new TH.SphereGeometry(0.125, baixo ? 10 : 18, baixo ? 8 : 14), pele));
+      ombro.add(pos(cap(0.11, 0.16, pele, baixo), 0, -0.17, 0));
+      var cotovelo = new TH.Group();
+      cotovelo.position.set(0, -0.34, 0);
+      cotovelo.add(pos(cap(0.093, 0.17, pele, baixo), 0, -0.17, 0));
+      cotovelo.add(pos(sup(0.055, 0.075, 0.045, 0.8, pele), 0, -0.4, 0.005));
+      cotovelo.add(pos(sup(0.022, 0.045, 0.026, 0.8, pele), -0.05 * lado, -0.36, 0.03));
+      ombro.add(cotovelo);
+      return { ombro: ombro, cotovelo: cotovelo };
+    }
+    var bracoEsq = criarBraco(-1);
+    var bracoDir = criarBraco(1);
+    grupo.add(bracoEsq.ombro, bracoDir.ombro);
+
+    // pescoço e cabeça
+    grupo.add(pos(new TH.Mesh(new TH.CylinderGeometry(0.075, 0.085, 0.16, baixo ? 8 : 16), pele), 0, 1.57, 0));
+    var cabeca = new TH.Group();
+    cabeca.position.set(0, 1.8, 0);
+    cabeca.add(sup(0.19, 0.2, 0.185, 0.75, pele));
+    var rosto = new TH.Mesh(new TH.PlaneGeometry(0.28, 0.22), m.rosto);
+    rosto.position.set(0, -0.01, 0.189);
+    cabeca.add(rosto);
+
+    // cabelo espetado
+    cabeca.add(pos(sup(0.205, 0.13, 0.2, 0.8, cabeloMat), 0, 0.15, -0.005));
+    var r = rngB(baixo ? (++semente * 7919 + 13) : 42);
+    var cima = new TH.Vector3(0, 1, 0);
+    var maxEsp = baixo ? 14 : 70, n = 0;
+    for (var i = 0; i < 400 && n < maxEsp; i++) {
+      var th = r() * 2.1, ph = r() * 6.283;
+      var d = new TH.Vector3(Math.sin(th) * Math.cos(ph), Math.cos(th), Math.sin(th) * Math.sin(ph));
+      if (d.z > 0.3 && d.y < 0.55) continue;
+      var base = new TH.Vector3(d.x * 0.205, d.y * 0.2 + 0.05, d.z * 0.2);
+      var comp = 0.12 + r() * 0.12;
+      if (d.z > 0.3 && d.y >= 0.55) {
+        d = new TH.Vector3(d.x * 0.6, -0.5, 0.8);
+        comp = 0.14;
+      } else {
+        d.add(new TH.Vector3((r() - 0.5) * 0.5, (r() - 0.5) * 0.3, (r() - 0.5) * 0.5));
+      }
+      d.normalize();
+      var esp = new TH.Mesh(new TH.ConeGeometry(0.045 + r() * 0.02, comp, baixo ? 5 : 6), cabeloMat);
+      esp.quaternion.setFromUnitVectors(cima, d);
+      esp.position.copy(base).addScaledVector(d, comp / 2 - 0.02);
+      cabeca.add(esp);
+      n++;
+    }
+    var mechas = baixo ? [[-0.07, 0.1]] : [[-0.07, 0.1], [0.0, 0.12], [-0.13, 0.08]];
+    mechas.forEach(function (q) {
+      var mc = new TH.Mesh(new TH.ConeGeometry(0.04, 0.15, baixo ? 5 : 6), cabeloMat);
+      var dd = new TH.Vector3(0, -0.75, 0.65).normalize();
+      mc.quaternion.setFromUnitVectors(cima, dd);
+      mc.position.set(q[0], q[1] + 0.05, 0.185).addScaledVector(dd, 0.05);
+      cabeca.add(mc);
+    });
+    grupo.add(cabeca);
+
+    // camisa (Ilha Zero no jogador; cor lisa nos bots)
+    var matC = o.camisaCor || m.camisa;
+    var camisa = new TH.Group();
+    camisa.add(pos(sup(0.295, 0.335, 0.185, 0.6, matC, 0.82, 1.0), 0, 1.21, 0));
+    var gola = new TH.Mesh(new TH.TorusGeometry(0.085, 0.018, baixo ? 6 : 8, baixo ? 14 : 28), o.camisaCor || m.gola);
+    gola.rotation.x = Math.PI / 2;
+    gola.position.set(0, 1.535, 0);
+    camisa.add(gola);
+    grupo.add(camisa);
+    [[bracoEsq, o.camisaCor || m.mangaE], [bracoDir, o.camisaCor || m.mangaD]].forEach(function (b) {
+      var manga = new TH.Mesh(new TH.CylinderGeometry(0.145, 0.13, 0.28, cil, 1, true), b[1]);
+      manga.position.set(0, -0.04, 0);
+      b[0].ombro.add(manga);
+    });
+
+    return {
+      grupo: grupo,
+      partes: {
+        pernaEsq: pernaEsq.quadril, pernaDir: pernaDir.quadril,
+        joelhoEsq: pernaEsq.joelho, joelhoDir: pernaDir.joelho,
+        bracoEsq: bracoEsq.ombro, bracoDir: bracoDir.ombro,
+        cotoveloEsq: bracoEsq.cotovelo, cotoveloDir: bracoDir.cotovelo
+      }
+    };
+  }
+
+  // ---------- troca o boneco do jogo ----------
+  window.mkMan = function (cl, dk, pl, hair) {
+    try {
+      var b = pl ? criarBoneco({ baixo: false })
+                 : criarBoneco({ baixo: true, camisaCor: cl, cabelo: hair });
+      var p = b.partes;
+      // pose relaxada: braços soltos ao lado do corpo
+      p.bracoEsq.rotation.set(-0.12, 0, -0.1);
+      p.bracoDir.rotation.set(-0.12, 0, 0.1);
+      p.cotoveloEsq.rotation.x = -0.2;
+      p.cotoveloDir.rotation.x = -0.2;
+      b.grupo.scale.setScalar(ESC);
+      var rot = new TH.Group();
+      rot.rotation.y = Math.PI / 2;      // o jogo olha para +x
+      rot.add(b.grupo);
+      var gp = new TH.Group();
+      gp.add(rot);
+      var gn = bx(mGun, 28, 5, 5, 20, 27, 1.5);
+      gn.visible = false;          // arma escondida (o jogo continua atirando normal)
+      gp.add(gn);
+      var perna = function (q, j) {
+        return { rotation: { set z(v) { q.rotation.x = v; j.rotation.x = Math.max(0, v) * 1.1; } } };
+      };
+      return { gp: gp, gn: gn, lg: [perna(p.pernaEsq, p.joelhoEsq), perna(p.pernaDir, p.joelhoDir)] };
+    } catch (e) {
+      return mkVelho(cl, dk, pl, hair);
+    }
+  };
+
+  // no lobby o boneco é reduzido um pouco para caber na tela
+  var lobbyOld = window.lobbyChar;
+  window.lobbyChar = function (ch) { var g = lobbyOld(ch); g.scale.setScalar(0.85); return g; };
+  // troca o boneco que aparece no lobby
+  try { LS.remove(lch); lch = lobbyChar(PCOL); LS.add(lch); } catch (e) {}
+})();
+</script>
+</body></html>
 <script>
 (function () {
   function esconderAviso() {
