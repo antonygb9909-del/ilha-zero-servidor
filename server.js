@@ -11,8 +11,25 @@ const WP = [
 const rnd = (a, b) => a + Math.random() * (b - a);
 const num = (v, d) => (typeof v === 'number' && isFinite(v) ? v : d);
 const rooms = {};
+const fs = require('fs');
+const path = require('path');
 
-const srv = http.createServer((q, r) => r.end('Ilha Zero servidor ok'));
+const srv = http.createServer((q, r) => {
+  if (q.url === '/' || q.url === '/index.html') {
+    fs.readFile(path.join(__dirname, 'index.html'), (err, data) => {
+      if (err) {
+        r.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' });
+        r.end('Erro ao carregar o jogo');
+        return;
+      }
+      r.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      r.end(data);
+    });
+  } else {
+    r.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+    r.end('Nao encontrado');
+  }
+});
 const wss = new WebSocketServer({ server: srv });
 
 function mkEnt(i) {
