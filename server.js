@@ -17,18 +17,27 @@ const num = (v, d) => (typeof v === 'number' && isFinite(v) ? v : d);
 const rooms = {};
 
 /* ============================================================
-   CONTAS (cadastro e login)
-   Tudo que mexe em guardar/ler contas fica aqui em cima.
+   CONTAS (cadastro, login, ID e nick)
+   Tudo que guarda/le contas fica aqui em cima.
    ============================================================ */
 const DIAS_LOGIN = 30;
 const DATA_DIR = process.env.DATA_DIR || __dirname;
 const DB_FILE = path.join(DATA_DIR, 'contas.json');
 const scrypt = util.promisify(crypto.scrypt);
 
-let db = { secret: '', users: {} };
+let db = { secret: '', nextId: 1001, users: {} };
 try { db = JSON.parse(fs.readFileSync(DB_FILE, 'utf8')); } catch (_) {}
 if (!db.users) db.users = {};
 if (!db.secret) db.secret = crypto.randomBytes(32).toString('hex');
+// contas antigas (sem ID e sem nick) tambem ganham ID
+let maxId = 1000;
+for (const k in db.users) if (db.users[k].id > maxId) maxId = db.users[k].id;
+if (!db.nextId || db.nextId <= maxId) db.nextId = maxId + 1;
+for (const k in db.users) {
+  const u = db.users[k];
+  if (!u.id) u.id = db.nextId++;
+  if (u.nick === undefined) u.nick = null;
+}
 
 let saveTimer = null;
 function salvarContas() {
@@ -67,6 +76,8 @@ function lerToken(t) {
     return db.users[d.u] ? d.u : null;
   } catch (_) { return null; }
 }
+const contaDoPedido = q => lerToken(String(q.headers.authorization || '').replace(/^Bearer /, ''));
+const dados = k => ({ user: db.users[k].nome, id: db.users[k].id, nick: db.users[k].nick });
 
 // limite simples de tentativas: 10 por minuto por IP
 const tentativas = {};
@@ -108,45 +119,49 @@ async function cadastrar(o, r) {
   const salt = crypto.randomBytes(16).toString('hex');
   const hash = await hashSenha(senha, salt);
   if (db.users[k]) return json(r, 400, { erro: 'Esse usuário já existe' });
-  db.users[k] = { nome, salt, hash, criado: Date.now() };
+  db.users[k] = { id: db.nextId++, nome, nick: null, salt, hash, criado: Date.now() };
   salvarContas();
-  json(r, 200, { token: criarToken(k), user: nome });
+  json(r, 200, Object.assign({ token: criarToken(k) }, dados(k)));
 }
 async function entrar(o, r) {
   const nome = String(o.user || '').trim(), senha = String(o.pass || '');
-  const u = db.users[nome.toLowerCase()];
+  const k = nome.toLowerCase();
+  const u = db.users[k];
   const salt = u ? u.salt : '00000000000000000000000000000000';
   const hash = await hashSenha(senha.slice(0, 64), salt);
   if (!u || hash.length !== u.hash.length || !crypto.timingSafeEqual(Buffer.from(hash), Buffer.from(u.hash)))
     return json(r, 400, { erro: 'Usuário ou senha incorretos' });
-  json(r, 200, { token: criarToken(nome.toLowerCase()), user: u.nome });
+  json(r, 200, Object.assign({ token: criarToken(k) }, dados(k)));
 }
 
 /* ============================================================
-   TELA DE LOGIN (injetada no jogo pelo servidor)
+   TELAS DE LOGIN E NICK (injetadas no jogo pelo servidor)
    Assim o index.html nao precisa mudar.
    ============================================================ */
 const CLIENTE = '(' + function () {
-  var CH = 'ilhazero_token', UH = 'ilhazero_user';
+  var CH = 'ilhazero_token', UH = 'ilhazero_user', NH = 'ilhazero_nick', IH = 'ilhazero_id';
   var OWS = window.WebSocket;
-  var abrirLogin = function () {};
-  function tok() { try { return localStorage.getItem(CH) || ''; } catch (e) { return ''; } }
-  function usr() { try { return localStorage.getItem(UH) || ''; } catch (e) { return ''; } }
-  function limpar() { try { localStorage.removeItem(CH); localStorage.removeItem(UH); } catch (e) {} }
+  var abrirLogin = function () {}, abrirNick = function () {};
+  function lo(k) { try { return localStorage.getItem(k) || ''; } catch (e) { return ''; } }
+  function gr(k, v) { try { localStorage.setItem(k, v == null ? '' : String(v)); } catch (e) {} }
+  function tok() { return lo(CH); }
+  function limpar() { try { localStorage.removeItem(CH); localStorage.removeItem(UH); localStorage.removeItem(NH); localStorage.removeItem(IH); } catch (e) {} }
 
-  // coloca o token e o nome do jogador na mensagem de entrada do jogo
+  // coloca o token na mensagem de entrada do jogo e reage aos avisos do servidor
   function W(u, p) {
     var w = p !== undefined ? new OWS(u, p) : new OWS(u);
     var s = w.send;
     w.send = function (d) {
       try {
         var m = JSON.parse(d);
-        if (m && m.t === 'join') { m.token = tok(); m.name = usr(); d = JSON.stringify(m); }
+        if (m && m.t === 'join') { m.token = tok(); m.name = lo(NH) || lo(UH); d = JSON.stringify(m); }
       } catch (e) {}
       return s.call(w, d);
     };
     w.addEventListener('message', function (ev) {
-      if (typeof ev.data === 'string' && ev.data.indexOf('"t":"auth"') > -1) { limpar(); abrirLogin(); }
+      if (typeof ev.data !== 'string') return;
+      if (ev.data.indexOf('"t":"auth"') > -1) { limpar(); abrirLogin(); }
+      else if (ev.data.indexOf('"t":"nick"') > -1) { abrirNick(); }
     });
     return w;
   }
@@ -158,35 +173,57 @@ const CLIENTE = '(' + function () {
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', f); else f();
   }
   pronto(function () {
-    var modo = 'entrar';
+    var modo = 'entrar', atual = null;
     var IN = 'width:100%;box-sizing:border-box;padding:11px;margin-bottom:8px;border-radius:8px;border:1px solid #2b3a5c;background:#0b1220;color:#fff;font-size:16px;';
+    var BT = 'width:100%;padding:12px;border-radius:8px;border:0;background:#2b5cff;color:#fff;font-weight:800;font-size:16px;';
+    var TT = 'text-align:center;font-size:22px;font-weight:800;letter-spacing:2px;margin-bottom:10px';
+    var ER = 'color:#ff6b6b;min-height:18px;font-size:13px;margin:2px 0 6px';
     var ov = document.createElement('div');
     ov.style.cssText = 'position:fixed;left:0;top:0;right:0;bottom:0;z-index:2147483646;background:#0b1220;display:none;align-items:center;justify-content:center;font-family:sans-serif;color:#fff;overflow:auto';
     ov.innerHTML =
       '<div style="width:min(86vw,340px);max-height:96vh;overflow:auto;background:#111a2e;border:1px solid #2b5cff;border-radius:14px;padding:16px;box-sizing:border-box">' +
-      '<div style="text-align:center;font-size:22px;font-weight:800;letter-spacing:2px;margin-bottom:10px">👑 ILHA ZERO</div>' +
+      '<div id="ilz-A">' +
+      '<div style="' + TT + '">👑 ILHA ZERO</div>' +
       '<div style="display:flex;gap:6px;margin-bottom:10px">' +
       '<button id="ilz-a1" style="flex:1;padding:9px;border-radius:8px;border:0;font-weight:700;font-size:14px">Entrar</button>' +
       '<button id="ilz-a2" style="flex:1;padding:9px;border-radius:8px;border:0;font-weight:700;font-size:14px">Criar conta</button></div>' +
       '<input id="ilz-u" placeholder="Nome de usuário" maxlength="12" autocapitalize="off" autocomplete="username" style="' + IN + '">' +
       '<input id="ilz-p" type="password" placeholder="Senha" maxlength="64" autocomplete="current-password" style="' + IN + '">' +
-      '<div id="ilz-e" style="color:#ff6b6b;min-height:18px;font-size:13px;margin:2px 0 6px"></div>' +
-      '<button id="ilz-b" style="width:100%;padding:12px;border-radius:8px;border:0;background:#2b5cff;color:#fff;font-weight:800;font-size:16px">ENTRAR</button></div>';
+      '<div id="ilz-e" style="' + ER + '"></div>' +
+      '<button id="ilz-b" style="' + BT + '">ENTRAR</button></div>' +
+      '<div id="ilz-N" style="display:none">' +
+      '<div style="' + TT + '">ESCOLHA SEU NICK</div>' +
+      '<div style="text-align:center;font-size:13px;opacity:.8;margin-bottom:10px">É o nome que os outros jogadores vão ver na partida.</div>' +
+      '<input id="ilz-n" placeholder="Seu nick" maxlength="12" autocapitalize="off" autocomplete="off" style="' + IN + '">' +
+      '<div id="ilz-ne" style="' + ER + '"></div>' +
+      '<button id="ilz-nb" style="' + BT + '">CONTINUAR</button>' +
+      '<div id="ilz-ns" style="text-align:center;font-size:12px;opacity:.7;margin-top:10px;text-decoration:underline">Sair da conta</div></div>' +
+      '</div>';
     document.body.appendChild(ov);
 
-    var sair = document.createElement('button');
-    sair.style.cssText = 'position:fixed;left:50%;bottom:4px;transform:translateX(-50%);z-index:2147483645;display:none;padding:3px 10px;font-size:11px;border-radius:10px;border:0;background:rgba(0,0,0,.55);color:#fff;opacity:.6';
-    document.body.appendChild(sair);
+    var barra = document.createElement('div');
+    barra.style.cssText = 'position:fixed;left:50%;bottom:4px;transform:translateX(-50%);z-index:2147483645;display:none;gap:6px;align-items:center;padding:3px 8px;font:11px sans-serif;border-radius:10px;background:rgba(0,0,0,.55);color:#fff;opacity:.6;white-space:nowrap';
+    barra.innerHTML = '<span id="ilz-bt"></span><button id="ilz-bn" style="font-size:11px;border:0;border-radius:8px;padding:2px 7px">Trocar nick</button><button id="ilz-bs" style="font-size:11px;border:0;border-radius:8px;padding:2px 7px">Sair</button>';
+    document.body.appendChild(barra);
 
     var $ = function (id) { return document.getElementById(id); };
     var iu = $('ilz-u'), ip = $('ilz-p'), erro = $('ilz-e'), btn = $('ilz-b'), a1 = $('ilz-a1'), a2 = $('ilz-a2');
+    var ni = $('ilz-n'), nerro = $('ilz-ne'), nbtn = $('ilz-nb');
 
-    function mostrar(v) {
-      ov.style.display = v ? 'flex' : 'none';
-      if (!v && tok()) { sair.textContent = 'Sair da conta (' + usr() + ')'; sair.style.display = 'block'; }
-      else sair.style.display = 'none';
+    function mostrar(p) {
+      atual = p;
+      ov.style.display = p ? 'flex' : 'none';
+      $('ilz-A').style.display = p === 'login' ? 'block' : 'none';
+      $('ilz-N').style.display = p === 'nick' ? 'block' : 'none';
+      if (!p && tok()) {
+        $('ilz-bt').textContent = (lo(NH) || lo(UH)) + (lo(IH) ? ' · ID ' + lo(IH) : '');
+        barra.style.display = 'flex';
+      } else barra.style.display = 'none';
     }
-    abrirLogin = function () { ip.value = ''; mostrar(true); };
+    abrirLogin = function () { ip.value = ''; mostrar('login'); };
+    abrirNick = function () { nerro.textContent = ''; ni.value = lo(NH); mostrar('nick'); };
+    function sairDaConta() { limpar(); abrirLogin(); }
+
     function aba(m) {
       modo = m; erro.textContent = '';
       a1.style.background = m === 'entrar' ? '#2b5cff' : '#1c2742'; a1.style.color = '#fff';
@@ -197,6 +234,10 @@ const CLIENTE = '(' + function () {
     a1.onclick = function () { aba('entrar'); };
     a2.onclick = function () { aba('criar'); };
 
+    function guardar(d) {
+      if (d.token) gr(CH, d.token);
+      gr(UH, d.user); gr(NH, d.nick); gr(IH, d.id);
+    }
     function enviar() {
       erro.textContent = ''; btn.disabled = true;
       fetch('/api/' + (modo === 'entrar' ? 'login' : 'register'), {
@@ -205,23 +246,40 @@ const CLIENTE = '(' + function () {
       }).then(function (r) { return r.json(); }).then(function (d) {
         btn.disabled = false;
         if (d.token) {
-          try { localStorage.setItem(CH, d.token); localStorage.setItem(UH, d.user); } catch (e) {}
-          ip.value = ''; mostrar(false);
+          guardar(d); ip.value = '';
+          if (d.nick) mostrar(null); else abrirNick();
         } else erro.textContent = d.erro || 'Algo deu errado';
       }).catch(function () { btn.disabled = false; erro.textContent = 'Sem conexão com o servidor'; });
     }
     btn.onclick = enviar;
     ip.addEventListener('keydown', function (e) { if (e.key === 'Enter') enviar(); });
-    sair.onclick = function () { limpar(); abrirLogin(); };
+
+    function enviarNick() {
+      nerro.textContent = ''; nbtn.disabled = true;
+      fetch('/api/nick', {
+        method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + tok() },
+        body: JSON.stringify({ nick: ni.value.trim() })
+      }).then(function (r) { return r.json().then(function (d) { return { s: r.status, d: d }; }); }).then(function (x) {
+        nbtn.disabled = false;
+        if (x.d.nick) { gr(NH, x.d.nick); gr(IH, x.d.id); mostrar(null); }
+        else if (x.s === 401) sairDaConta();
+        else nerro.textContent = x.d.erro || 'Algo deu errado';
+      }).catch(function () { nbtn.disabled = false; nerro.textContent = 'Sem conexão com o servidor'; });
+    }
+    nbtn.onclick = enviarNick;
+    ni.addEventListener('keydown', function (e) { if (e.key === 'Enter') enviarNick(); });
+    $('ilz-ns').onclick = sairDaConta;
+    $('ilz-bs').onclick = sairDaConta;
+    $('ilz-bn').onclick = abrirNick;
 
     aba('entrar');
-    if (!tok()) { mostrar(true); return; }
-    mostrar(false);
+    if (!tok()) { mostrar('login'); return; }
+    mostrar(null);
     fetch('/api/me', { headers: { Authorization: 'Bearer ' + tok() } })
       .then(function (r) { return r.json(); })
       .then(function (d) {
-        if (d.user) { try { localStorage.setItem(UH, d.user); } catch (e) {} mostrar(false); }
-        else { limpar(); mostrar(true); }
+        if (d.user) { guardar(d); if (d.nick) mostrar(null); else abrirNick(); }
+        else { limpar(); mostrar('login'); }
       }).catch(function () {});
   });
 }.toString() + ')();';
@@ -240,8 +298,20 @@ const srv = http.createServer((q, r) => {
     });
   }
   if (q.method === 'GET' && url === '/api/me') {
-    const k = lerToken(String(q.headers.authorization || '').replace(/^Bearer /, ''));
-    return k ? json(r, 200, { user: db.users[k].nome }) : json(r, 401, { erro: 'Faça login' });
+    const k = contaDoPedido(q);
+    return k ? json(r, 200, dados(k)) : json(r, 401, { erro: 'Faça login' });
+  }
+  if (q.method === 'POST' && url === '/api/nick') {
+    const k = contaDoPedido(q);
+    if (!k) return json(r, 401, { erro: 'Faça login' });
+    if (muitasTentativas(ip)) return json(r, 429, { erro: 'Muitas tentativas. Espere um minuto.' });
+    return lerCorpo(q, o => {
+      const nick = String(o.nick || '').trim();
+      if (!/^[A-Za-z0-9_]{3,12}$/.test(nick)) return json(r, 400, { erro: 'Nick: de 3 a 12 letras, números ou _' });
+      db.users[k].nick = nick;
+      salvarContas();
+      json(r, 200, { nick, id: db.users[k].id });
+    });
   }
 
   if (url === '/' || url === '/index.html') {
@@ -269,7 +339,7 @@ const wss = new WebSocketServer({ server: srv });
 function mkEnt(i) {
   return { id: i, x: rnd(150, M - 150), y: rnd(150, M - 150), hp: 100, ang: rnd(0, 6.28),
     w: 0, cd: 0, bot: true, nm: 'Bot ' + (i + 1), kills: 0, dead: false,
-    in: { mx: 0, my: 0, fire: false }, ws: null, tx: 0, ty: 0, acc: null };
+    in: { mx: 0, my: 0, fire: false }, ws: null, tx: 0, ty: 0, acc: null, pid: 0 };
 }
 function newRoom(code) {
   const es = [];
@@ -398,6 +468,12 @@ wss.on('connection', ws => {
         send(ws, { t: 'err', msg: 'Faça login para jogar' });
         return;
       }
+      // e precisa ter escolhido o nick
+      if (!db.users[conta].nick) {
+        send(ws, { t: 'nick', msg: 'Escolha seu nick' });
+        send(ws, { t: 'err', msg: 'Escolha seu nick para jogar' });
+        return;
+      }
       // se a mesma conta ja estava jogando (ex.: outro celular), derruba a antiga
       for (const c in rooms) for (const e of rooms[c].es) {
         if (!e.bot && e.acc === conta) {
@@ -410,8 +486,9 @@ wss.on('connection', ws => {
       me = room.es.find(e => e.bot && !e.dead);
       if (!me) { send(ws, { t: 'err', msg: 'Sala cheia' }); room = null; return; }
       me.bot = false; me.ws = ws; me.acc = conta;
-      me.nm = db.users[conta].nome;
-      send(ws, { t: 'welcome', id: me.id, code });
+      me.nm = db.users[conta].nick;
+      me.pid = db.users[conta].id;
+      send(ws, { t: 'welcome', id: me.id, code, pid: me.pid, nick: me.nm });
     } else if (m.t === 'in' && me && !me.dead) {
       me.in.mx = Math.max(-1, Math.min(1, num(m.mx, 0)));
       me.in.my = Math.max(-1, Math.min(1, num(m.my, 0)));
