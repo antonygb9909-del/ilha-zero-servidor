@@ -448,3 +448,35 @@ function onl(dt){if(tt>0)tt-=dt;if(!netOk){tm='Conectando ao servidor (pode leva
  for(const e of es){if(e.sx===undefined)continue;e.x+=(e.sx-e.x)*k;e.y+=(e.sy-e.y)*k;if(e!==P)e.ang=e.sa}}
 init();requestAnimationFrame(loop);
 </script></body></html>
+<script>
+(function () {
+  function esconderAviso() {
+    var els = document.querySelectorAll('body *');
+    for (var i = 0; i < els.length; i++) {
+      var el = els[i];
+      if (el.children.length === 0 && /Gire o celular/i.test(el.textContent)) {
+        var p = el;
+        while (p.parentElement && p.parentElement !== document.body &&
+               p.parentElement.textContent.trim() === el.textContent.trim()) {
+          p = p.parentElement;
+        }
+        p.style.setProperty('display', 'none', 'important');
+      }
+    }
+  }
+  function travarHorizontal() {
+    try {
+      var r = document.documentElement.requestFullscreen
+        ? document.documentElement.requestFullscreen() : null;
+      Promise.resolve(r).catch(function () {}).then(function () {
+        if (screen.orientation && screen.orientation.lock) {
+          screen.orientation.lock('landscape').catch(function () {});
+        }
+      });
+    } catch (e) {}
+  }
+  esconderAviso();
+  setInterval(esconderAviso, 500);
+  document.addEventListener('touchstart', travarHorizontal, { once: true });
+})();
+</script>
